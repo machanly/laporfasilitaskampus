@@ -34,3 +34,31 @@ def test_error_uses_problem_details(client):
     assert body["code"] == "ERR-FAC-001"
     assert body["status"] == 404
     assert "correlation_id" in body
+
+
+def test_correlation_id_is_echoed_in_response_and_error_body(client):
+    r = client.get("/facilities/9999", headers={"X-Correlation-ID": "abc-123"})
+    assert r.headers["X-Correlation-ID"] == "abc-123"
+    assert r.json()["correlation_id"] == "abc-123"
+
+
+def test_correlation_id_is_generated_when_missing(client):
+    r = client.get("/facilities")
+    assert r.headers["X-Correlation-ID"]
+
+
+def test_json_log_contains_correlation_id():
+    import json
+    import logging
+
+    from app.observability import JsonFormatter, correlation_id_var
+
+    token = correlation_id_var.set("cid-777")
+    try:
+        record = logging.LogRecord("test", logging.INFO, __file__, 1, "halo", None, None)
+        line = json.loads(JsonFormatter("facility-service").format(record))
+    finally:
+        correlation_id_var.reset(token)
+    assert line["correlation_id"] == "cid-777"
+    assert line["service"] == "facility-service"
+    assert line["message"] == "halo"

@@ -3,6 +3,7 @@
 Berkas ini sengaja disalin di tiap service supaya service tetap berdiri sendiri.
 """
 import logging
+import time
 import uuid
 from http import HTTPStatus
 
@@ -11,7 +12,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.observability import correlation_id_var
+
 log = logging.getLogger("problems")
+access_log = logging.getLogger("access")
 
 ERROR_BASE = "https://laporfasilitas.local/errors/"
 MEDIA_TYPE = "application/problem+json"
@@ -44,9 +48,21 @@ def install(app: FastAPI) -> None:
     async def correlation_id_middleware(request: Request, call_next):
         cid = request.headers.get("X-Correlation-ID") or str(uuid.uuid4())
         request.state.correlation_id = cid
-        response = await call_next(request)
-        response.headers["X-Correlation-ID"] = cid
-        return response
+        token = correlation_id_var.set(cid)
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+            response.headers["X-Correlation-ID"] = cid
+            if request.url.path != "/health":
+                access_log.info(
+                    "request selesai",
+                    extra={"fields": {"method": request.method, "path": request.url.path,
+                                      "status": response.status_code,
+                                      "duration_ms": round((time.perf_counter() - started) * 1000, 1)}},
+                )
+            return response
+        finally:
+            correlation_id_var.reset(token)
 
     @app.exception_handler(ProblemError)
     async def handle_problem(request: Request, exc: ProblemError):
@@ -70,5 +86,6 @@ def install(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def handle_unexpected(request: Request, exc: Exception):
+        correlation_id_var.set(getattr(request.state, "correlation_id", None))
         log.exception("error tak terduga")
         return problem_response(request, 500, "ERR-GEN-500", "Kesalahan internal server")

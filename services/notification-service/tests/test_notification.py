@@ -28,3 +28,41 @@ def test_unknown_route_returns_problem_details(client):
     r = client.get("/tidak-ada")
     assert r.status_code == 404
     assert r.headers["content-type"].startswith("application/problem+json")
+
+
+def test_consumer_logs_with_correlation_id_from_message_headers(client):
+    import json
+    import logging
+    from types import SimpleNamespace
+
+    from app import main
+    from app.observability import JsonFormatter
+
+    class Capture(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.lines = []
+
+        def emit(self, record):
+            self.lines.append(json.loads(JsonFormatter("notification-service").format(record)))
+
+    class FakeChannel:
+        acked = False
+
+        def basic_ack(self, delivery_tag):
+            self.acked = True
+
+        def basic_nack(self, delivery_tag, requeue):
+            pass
+
+    capture = Capture()
+    main.log.addHandler(capture)
+    try:
+        ch = FakeChannel()
+        props = SimpleNamespace(headers={"correlation_id": "cid-event-1"})
+        body = json.dumps({"event_id": "e9", "ticket_id": 3, "facility_id": 1, "reporter": "budi"})
+        main.on_message(ch, SimpleNamespace(delivery_tag=1), props, body)
+    finally:
+        main.log.removeHandler(capture)
+    assert ch.acked
+    assert capture.lines and all(line["correlation_id"] == "cid-event-1" for line in capture.lines)

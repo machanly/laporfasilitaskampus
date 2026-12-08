@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.observability import setup_logging, setup_tracing
 from app.problems import ProblemError, install
 
 
@@ -48,8 +49,10 @@ async def lifespan(_: FastAPI):
     yield
 
 
+setup_logging("facility-service")
 app = FastAPI(title="facility-service", version="1.0.0", lifespan=lifespan)
 install(app)
+setup_tracing(app, "facility-service")
 
 
 @app.get("/health")
@@ -69,5 +72,6 @@ def get_facility(facility_id: int):
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM facilities WHERE id = ?", (facility_id,)).fetchone()
     if row is None:
-        raise ProblemError(404, "ERR-FAC-001", "Fasilitas tidak ditemukan", f"Fasilitas dengan id {facility_id} tidak ada.")
+        raise ProblemError(404, "ERR-FAC-001", "Fasilitas tidak ditemukan",
+                           f"Fasilitas dengan id {facility_id} tidak ada.")
     return dict(row)

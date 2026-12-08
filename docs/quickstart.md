@@ -67,3 +67,5 @@ docker compose start facility-service
 #    breaker kembali "closed", dan tiket lama berubah menjadi terverifikasi.
 curl http://localhost:8001/tickets -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+Catatan: panduan melihat log, correlation ID, dan trace ada di [observabilitas.md](observabilitas.md).

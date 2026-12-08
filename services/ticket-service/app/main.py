@@ -19,11 +19,11 @@ import pika
 from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
 
+from app.observability import correlation_id_var, setup_logging, setup_tracing
 from app.problems import ProblemError, install
 from app.resilience import CircuitBreaker
 from app.security import create_token, current_user, hash_password, jwt_secret, require_role, verify_password
 
-logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("ticket-service")
 
 QUEUE = "ticket.resolved"
@@ -93,8 +93,10 @@ async def lifespan(_: FastAPI):
     yield
 
 
+setup_logging("ticket-service")
 app = FastAPI(title="ticket-service", version="1.0.0", lifespan=lifespan)
 install(app)
+setup_tracing(app, "ticket-service", instrument_httpx=True)
 
 
 class LoginRequest(BaseModel):
@@ -134,8 +136,12 @@ def pause(seconds: float) -> None:
 def facility_request(facility_id: int) -> dict | None:
     """SATU kali panggilan ke facility-service. None = fasilitas tidak ada (404)."""
     timeout = float(os.getenv("FACILITY_TIMEOUT", "2"))
+    headers = {}
+    cid = correlation_id_var.get()
+    if cid:  # correlation ID ikut berpindah ke facility-service
+        headers["X-Correlation-ID"] = cid
     try:
-        resp = httpx.get(f"{facility_url()}/facilities/{facility_id}", timeout=timeout)
+        resp = httpx.get(f"{facility_url()}/facilities/{facility_id}", timeout=timeout, headers=headers)
     except httpx.HTTPError as exc:  # termasuk timeout dan koneksi ditolak
         raise FacilityUnavailable(str(exc) or exc.__class__.__name__) from exc
     if resp.status_code == 404:
@@ -221,7 +227,11 @@ def publish_ticket_resolved(ticket: dict) -> None:
             exchange="",
             routing_key=QUEUE,
             body=json.dumps(payload),
-            properties=pika.BasicProperties(content_type="application/json", delivery_mode=2),
+            properties=pika.BasicProperties(
+                content_type="application/json",
+                delivery_mode=2,
+                headers={"correlation_id": correlation_id_var.get()} if correlation_id_var.get() else None,
+            ),
         )
     finally:
         conn.close()
@@ -256,7 +266,8 @@ def create_ticket(body: TicketCreate, user: dict = Depends(require_role("user", 
     now = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO tickets (facility_id, description, reporter, facility_verified, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO tickets (facility_id, description, reporter, facility_verified, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
             (body.facility_id, body.description, user["username"], int(verified), now),
         )
         row = conn.execute("SELECT * FROM tickets WHERE id = ?", (cur.lastrowid,)).fetchone()

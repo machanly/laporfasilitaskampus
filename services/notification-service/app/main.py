@@ -11,9 +11,9 @@ from datetime import datetime, timezone
 import pika
 from fastapi import FastAPI
 
+from app.observability import correlation_id_var, setup_logging, setup_tracing
 from app.problems import install
 
-logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("notification-service")
 
 QUEUE = "ticket.resolved"
@@ -63,12 +63,18 @@ def save_notification(event: dict) -> None:
 
 
 def on_message(ch, method, properties, body):
+    # correlation ID dibawa oleh ticket-service lewat header pesan
+    headers = (getattr(properties, "headers", None) or {})
+    token = correlation_id_var.set(headers.get("correlation_id"))
     try:
+        log.info("event ticket.resolved diterima")
         save_notification(json.loads(body))
         ch.basic_ack(delivery_tag=method.delivery_tag)
     except Exception:
-        log.exception("gagal memproses event; pesan dikembalikan ke antrean")
+        log.exception("gagal memproses event; pesan dibuang")
         ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+    finally:
+        correlation_id_var.reset(token)
 
 
 def consume_forever() -> None:
@@ -94,8 +100,10 @@ async def lifespan(_: FastAPI):
     yield
 
 
+setup_logging("notification-service")
 app = FastAPI(title="notification-service", version="1.0.0", lifespan=lifespan)
 install(app)
+setup_tracing(app, "notification-service")
 
 
 @app.get("/health")

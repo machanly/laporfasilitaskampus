@@ -22,14 +22,24 @@ services:
       retries: 10
       start_period: 20s
 
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # UI Jaeger untuk melihat trace
+
   facility-service:
     build: ./services/facility-service
     environment:
       DB_PATH: /data/facility.db
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     volumes:
       - facility-data:/data
     ports:
       - "8002:8000"
+    depends_on:
+      - jaeger
     healthcheck: *pyhealth
 
   ticket-service:
@@ -37,6 +47,7 @@ services:
     environment:
       DB_PATH: /data/ticket.db
       FACILITY_URL: http://facility-service:8000
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
       JWT_SECRET: ${JWT_SECRET:?isi JWT_SECRET di .env}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
@@ -57,12 +68,15 @@ services:
         condition: service_healthy
       facility-service:
         condition: service_healthy
+      jaeger:
+        condition: service_started
     healthcheck: *pyhealth
 
   notification-service:
     build: ./services/notification-service
     environment:
       DB_PATH: /data/notification.db
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
     volumes:
       - notification-data:/data

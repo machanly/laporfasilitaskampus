@@ -163,3 +163,26 @@ def test_system_recovers_and_reverifies_after_facility_service_returns(main, mon
         r = client.post("/tickets", json={"facility_id": 1, "description": "AC tidak dingin sama sekali"},
                         headers=user)
         assert r.json()["facility_verified"] is True
+
+
+def test_correlation_id_is_forwarded_to_facility_service(main, monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"id": 1}
+
+    def fake_get(url, timeout, headers):
+        captured["headers"] = headers
+        return FakeResponse()
+
+    monkeypatch.setattr(main.httpx, "get", fake_get)
+    with TestClient(main.app) as client:
+        user = login(client, "mahasiswa", "pw-user-test")
+        user["X-Correlation-ID"] = "cid-lintas-service"
+        r = client.post("/tickets", json={"facility_id": 1, "description": "Proyektor mati total"}, headers=user)
+    assert r.status_code == 201
+    assert captured["headers"]["X-Correlation-ID"] == "cid-lintas-service"
+    assert r.headers["X-Correlation-ID"] == "cid-lintas-service"
