@@ -11,8 +11,8 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?isi RABBITMQ_USER di .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?isi RABBITMQ_PASSWORD di .env}
     ports:
       - "15672:15672"   # UI manajemen RabbitMQ
     healthcheck:
@@ -38,6 +38,10 @@ services:
       DB_PATH: /data/ticket.db
       FACILITY_URL: http://facility-service:8000
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      JWT_SECRET: ${JWT_SECRET:?isi JWT_SECRET di .env}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:?isi SEED_USER_PASSWORD di .env}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?isi SEED_ADMIN_PASSWORD di .env}
     volumes:
       - ticket-data:/data
     ports:

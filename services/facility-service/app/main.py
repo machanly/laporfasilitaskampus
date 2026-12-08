@@ -3,7 +3,9 @@ import os
 import sqlite3
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
+
+from app.problems import ProblemError, install
 
 
 def db_path() -> str:
@@ -47,6 +49,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="facility-service", version="1.0.0", lifespan=lifespan)
+install(app)
 
 
 @app.get("/health")
@@ -66,6 +69,5 @@ def get_facility(facility_id: int):
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM facilities WHERE id = ?", (facility_id,)).fetchone()
     if row is None:
-        # TODO Tahap 3: ganti dengan Problem Details (RFC 9457)
-        raise HTTPException(status_code=404, detail="Fasilitas tidak ditemukan")
+        raise ProblemError(404, "ERR-FAC-001", "Fasilitas tidak ditemukan", f"Fasilitas dengan id {facility_id} tidak ada.")
     return dict(row)

@@ -13,8 +13,11 @@ from typing import Literal
 
 import httpx
 import pika
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
+
+from app.problems import ProblemError, install
+from app.security import create_token, current_user, hash_password, jwt_secret, require_role, verify_password
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("ticket-service")
@@ -52,15 +55,45 @@ def init_db() -> None:
                 facility_verified INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL)"""
         )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL)"""
+        )
+
+
+def seed_users() -> None:
+    """Akun uji dibuat dari variabel lingkungan; password tidak ditulis di kode."""
+    accounts = [
+        ("mahasiswa", os.getenv("SEED_USER_PASSWORD"), "user"),
+        ("admin", os.getenv("SEED_ADMIN_PASSWORD"), "admin"),
+    ]
+    with get_conn() as conn:
+        for username, password, role in accounts:
+            if not password:
+                raise RuntimeError("SEED_USER_PASSWORD dan SEED_ADMIN_PASSWORD harus diatur di .env")
+            conn.execute(
+                "INSERT OR REPLACE INTO users (username, password_hash, role) VALUES (?, ?, ?)",
+                (username, hash_password(password), role),
+            )
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    jwt_secret()  # gagal cepat bila secret belum diatur
     init_db()
+    seed_users()
     yield
 
 
 app = FastAPI(title="ticket-service", version="1.0.0", lifespan=lifespan)
+install(app)
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
 
 
 class TicketCreate(BaseModel):
@@ -88,7 +121,8 @@ def fetch_facility(facility_id: int) -> dict | None:
         resp = httpx.get(f"{facility_url()}/facilities/{facility_id}", timeout=3.0)
     except httpx.HTTPError as exc:
         log.error("facility-service tidak terjangkau: %s", exc)
-        raise HTTPException(status_code=503, detail="facility-service tidak tersedia") from exc
+        raise ProblemError(503, "ERR-FAC-002", "Layanan fasilitas tidak tersedia",
+                           "facility-service tidak dapat dihubungi. Coba lagi nanti.") from exc
     if resp.status_code == 404:
         return None
     resp.raise_for_status()
@@ -124,48 +158,65 @@ def health():
     return {"status": "ok", "service": "ticket-service"}
 
 
+@app.post("/auth/login")
+def login(body: LoginRequest):
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (body.username,)).fetchone()
+    if row is None or not verify_password(body.password, row["password_hash"]):
+        raise ProblemError(401, "ERR-AUTH-002", "Username atau password salah")
+    token, expires_in = create_token(row["username"], row["role"])
+    return {"access_token": token, "token_type": "bearer", "expires_in": expires_in}
+
+
 @app.post("/tickets", status_code=201)
-def create_ticket(body: TicketCreate):
+def create_ticket(body: TicketCreate, user: dict = Depends(require_role("user", "admin"))):
     if fetch_facility(body.facility_id) is None:
-        raise HTTPException(status_code=404, detail="Fasilitas tidak ditemukan")
-    # TODO Tahap 3: reporter diambil dari token JWT
-    reporter = "anonymous"
+        raise ProblemError(404, "ERR-FAC-001", "Fasilitas tidak ditemukan",
+                           f"Fasilitas dengan id {body.facility_id} tidak ada.")
     now = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
         cur = conn.execute(
             "INSERT INTO tickets (facility_id, description, reporter, created_at) VALUES (?, ?, ?, ?)",
-            (body.facility_id, body.description, reporter, now),
+            (body.facility_id, body.description, user["username"], now),
         )
         row = conn.execute("SELECT * FROM tickets WHERE id = ?", (cur.lastrowid,)).fetchone()
     return row_to_ticket(row)
 
 
 @app.get("/tickets")
-def list_tickets(status: Literal["open", "in_progress", "resolved"] | None = None):
-    query, args = "SELECT * FROM tickets", ()
+def list_tickets(status: Literal["open", "in_progress", "resolved"] | None = None,
+                 user: dict = Depends(current_user)):
+    """Admin melihat semua tiket; user hanya melihat tiket miliknya."""
+    clauses, args = [], []
     if status:
-        query, args = query + " WHERE status = ?", (status,)
+        clauses.append("status = ?")
+        args.append(status)
+    if user["role"] != "admin":
+        clauses.append("reporter = ?")
+        args.append(user["username"])
+    query = "SELECT * FROM tickets" + (" WHERE " + " AND ".join(clauses) if clauses else "") + " ORDER BY id"
     with get_conn() as conn:
-        rows = conn.execute(query + " ORDER BY id", args).fetchall()
+        rows = conn.execute(query, args).fetchall()
     return [row_to_ticket(r) for r in rows]
 
 
 @app.get("/tickets/{ticket_id}")
-def get_ticket(ticket_id: int):
+def get_ticket(ticket_id: int, user: dict = Depends(current_user)):
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail="Tiket tidak ditemukan")
+        raise ProblemError(404, "ERR-TKT-001", "Tiket tidak ditemukan", f"Tiket dengan id {ticket_id} tidak ada.")
+    if user["role"] != "admin" and row["reporter"] != user["username"]:
+        raise ProblemError(403, "ERR-AUTH-003", "Peran tidak diizinkan", "Tiket ini milik pengguna lain.")
     return row_to_ticket(row)
 
 
 @app.patch("/tickets/{ticket_id}/status")
-def update_status(ticket_id: int, body: StatusUpdate):
-    # TODO Tahap 3: hanya admin
+def update_status(ticket_id: int, body: StatusUpdate, _admin: dict = Depends(require_role("admin"))):
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
         if row is None:
-            raise HTTPException(status_code=404, detail="Tiket tidak ditemukan")
+            raise ProblemError(404, "ERR-TKT-001", "Tiket tidak ditemukan", f"Tiket dengan id {ticket_id} tidak ada.")
         previous = row["status"]
         conn.execute("UPDATE tickets SET status = ? WHERE id = ?", (body.status, ticket_id))
         updated = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()

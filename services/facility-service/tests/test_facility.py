@@ -25,3 +25,12 @@ def test_get_facility_detail(client):
 
 def test_get_unknown_facility_returns_404(client):
     assert client.get("/facilities/9999").status_code == 404
+
+
+def test_error_uses_problem_details(client):
+    r = client.get("/facilities/9999")
+    assert r.headers["content-type"].startswith("application/problem+json")
+    body = r.json()
+    assert body["code"] == "ERR-FAC-001"
+    assert body["status"] == 404
+    assert "correlation_id" in body

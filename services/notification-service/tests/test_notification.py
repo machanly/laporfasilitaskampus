@@ -22,3 +22,9 @@ def test_event_is_saved_as_notification(client):
     assert len(data) == 1
     assert data[0]["recipient"] == "budi"
     assert "#7" in data[0]["message"]
+
+
+def test_unknown_route_returns_problem_details(client):
+    r = client.get("/tidak-ada")
+    assert r.status_code == 404
+    assert r.headers["content-type"].startswith("application/problem+json")

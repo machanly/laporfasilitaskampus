@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 import pika
 from fastapi import FastAPI
 
+from app.problems import install
+
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("notification-service")
 
@@ -93,6 +95,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="notification-service", version="1.0.0", lifespan=lifespan)
+install(app)
 
 
 @app.get("/health")

@@ -50,9 +50,10 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
     get:
       tags: [tickets]
-      summary: Daftar tiket
+      summary: Daftar tiket (admin melihat semua, user hanya miliknya)
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: status, in: query, schema: { $ref: '#/components/schemas/TicketStatus' } }
@@ -68,7 +69,7 @@ paths:
   /tickets/{id}:
     get:
       tags: [tickets]
-      summary: Detail tiket
+      summary: Detail tiket (user hanya boleh membaca tiket miliknya)
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer } }
@@ -79,6 +80,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Ticket' }
         '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
   /tickets/{id}/status:
     patch:
@@ -148,13 +150,21 @@ components:
       type: object
       required: [type, title, status]
       properties:
-        type: { type: string, example: 'https://laporfasilitas.local/errors/facility-not-found' }
+        type: { type: string, example: 'https://laporfasilitas.local/errors/ERR-FAC-001' }
         title: { type: string, example: Fasilitas tidak ditemukan }
         status: { type: integer, example: 404 }
         detail: { type: string }
         instance: { type: string }
         code: { type: string, description: Kode error sesuai docs/errors.md, example: ERR-FAC-001 }
         correlation_id: { type: string }
+        errors:
+          type: array
+          description: Hanya pada ERR-VAL-001
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
     LoginRequest:
       type: object
       required: [username, password]
