@@ -25,8 +25,14 @@ Header `X-Correlation-ID` dikirim di setiap respons dan nilainya sama dengan fie
 | ERR-AUTH-002 | 401 | ticket | Username atau password salah | Periksa kredensial |
 | ERR-AUTH-003 | 403 | ticket | Peran tidak diizinkan, atau tiket milik pengguna lain | Gunakan akun dengan peran yang sesuai |
 | ERR-FAC-001 | 404 | facility, ticket | Fasilitas tidak ditemukan | Periksa `facility_id` lewat `GET /facilities` |
-| ERR-FAC-002 | 503 | ticket | facility-service tidak dapat dihubungi | Coba lagi nanti (akan diganti fallback di Tahap 4) |
 | ERR-TKT-001 | 404 | ticket | Tiket tidak ditemukan | Periksa id tiket |
 | ERR-VAL-001 | 422 | semua | Data permintaan tidak valid | Perbaiki field yang disebut pada `errors` |
 | ERR-HTTP-nnn | nnn | semua | Error HTTP umum dari framework, misalnya rute tidak ada (404) atau metode salah (405) | Periksa URL dan metode |
 | ERR-GEN-500 | 500 | semua | Kesalahan internal server | Laporkan ke tim; lihat log dengan `correlation_id` |
+
+## Catatan: facility-service tidak tersedia
+
+Bila `facility-service` mati, `POST /tickets` **tidak** menghasilkan error. Tiket tetap dibuat (201) dengan
+`facility_verified: false` (fallback). Setelah `facility-service` pulih, tiket tersebut diverifikasi ulang
+otomatis dan `facility_verified` berubah menjadi `true`. Kode `ERR-FAC-001` (404) tetap dikembalikan bila
+`facility-service` hidup dan memastikan fasilitas tidak ada.

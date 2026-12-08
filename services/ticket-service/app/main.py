@@ -6,8 +6,11 @@ import json
 import logging
 import os
 import sqlite3
+import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
+from collections import namedtuple
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -17,6 +20,7 @@ from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
 
 from app.problems import ProblemError, install
+from app.resilience import CircuitBreaker
 from app.security import create_token, current_user, hash_password, jwt_secret, require_role, verify_password
 
 logging.basicConfig(level=logging.INFO)
@@ -84,6 +88,8 @@ async def lifespan(_: FastAPI):
     jwt_secret()  # gagal cepat bila secret belum diatur
     init_db()
     seed_users()
+    if os.getenv("DISABLE_REVERIFY") != "1":
+        threading.Thread(target=reverify_loop, daemon=True).start()
     yield
 
 
@@ -111,22 +117,91 @@ def row_to_ticket(row: sqlite3.Row) -> dict:
     return d
 
 
-# ---- panggilan sinkron B -> A ----
-def fetch_facility(facility_id: int) -> dict | None:
-    """Mengembalikan data fasilitas, atau None bila tidak ada (404).
+# ---- panggilan sinkron B -> A (dengan timeout, retry, circuit breaker, fallback) ----
+class FacilityUnavailable(Exception):
+    """facility-service tidak dapat dihubungi atau membalas error server."""
 
-    TODO Tahap 4: tambah retry, circuit breaker, dan fallback bila facility-service mati.
-    """
+
+Lookup = namedtuple("Lookup", ["status", "facility"])  # status: found | missing | unavailable
+
+breaker = CircuitBreaker.from_env()
+
+
+def pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def facility_request(facility_id: int) -> dict | None:
+    """SATU kali panggilan ke facility-service. None = fasilitas tidak ada (404)."""
+    timeout = float(os.getenv("FACILITY_TIMEOUT", "2"))
     try:
-        resp = httpx.get(f"{facility_url()}/facilities/{facility_id}", timeout=3.0)
-    except httpx.HTTPError as exc:
-        log.error("facility-service tidak terjangkau: %s", exc)
-        raise ProblemError(503, "ERR-FAC-002", "Layanan fasilitas tidak tersedia",
-                           "facility-service tidak dapat dihubungi. Coba lagi nanti.") from exc
+        resp = httpx.get(f"{facility_url()}/facilities/{facility_id}", timeout=timeout)
+    except httpx.HTTPError as exc:  # termasuk timeout dan koneksi ditolak
+        raise FacilityUnavailable(str(exc) or exc.__class__.__name__) from exc
     if resp.status_code == 404:
         return None
-    resp.raise_for_status()
+    if resp.status_code != 200:
+        raise FacilityUnavailable(f"status {resp.status_code}")
     return resp.json()
+
+
+def lookup_facility(facility_id: int) -> Lookup:
+    """Panggilan B -> A yang tahan gangguan.
+
+    - retry dengan jeda bertambah bila gagal (hanya gangguan jaringan/5xx, bukan 404),
+    - circuit breaker menolak panggilan lebih awal saat A diketahui bermasalah,
+    - hasil 'unavailable' dipakai pemanggil untuk fallback.
+    """
+    attempts = int(os.getenv("FACILITY_RETRIES", "3"))
+    backoff = float(os.getenv("FACILITY_BACKOFF", "0.2"))
+    for attempt in range(1, attempts + 1):
+        if not breaker.allow():
+            log.warning("breaker %s: panggilan ke facility-service dilewati", breaker.state)
+            return Lookup("unavailable", None)
+        try:
+            data = facility_request(facility_id)
+        except FacilityUnavailable as exc:
+            breaker.record_failure()
+            log.warning("facility-service gagal (percobaan %s/%s): %s", attempt, attempts, exc)
+            if attempt < attempts:
+                pause(backoff * 2 ** (attempt - 1))
+            continue
+        except Exception:
+            breaker.record_failure()
+            raise
+        breaker.record_success()
+        return Lookup("found", data) if data is not None else Lookup("missing", None)
+    return Lookup("unavailable", None)
+
+
+def reverify_pending() -> int:
+    """Verifikasi ulang tiket yang dibuat saat fallback, begitu facility-service pulih."""
+    with get_conn() as conn:
+        pending = conn.execute("SELECT id, facility_id FROM tickets WHERE facility_verified = 0").fetchall()
+    fixed = 0
+    for row in pending:
+        result = lookup_facility(row["facility_id"])
+        if result.status == "unavailable":
+            break  # A masih bermasalah; coba lagi pada putaran berikutnya
+        if result.status == "found":
+            with get_conn() as conn:
+                conn.execute("UPDATE tickets SET facility_verified = 1 WHERE id = ?", (row["id"],))
+            fixed += 1
+        else:
+            log.warning("tiket %s merujuk fasilitas %s yang tidak ada", row["id"], row["facility_id"])
+    if fixed:
+        log.info("%s tiket berhasil diverifikasi ulang", fixed)
+    return fixed
+
+
+def reverify_loop() -> None:
+    interval = float(os.getenv("RECHECK_INTERVAL", "15"))
+    while True:
+        time.sleep(interval)
+        try:
+            reverify_pending()
+        except Exception:
+            log.exception("verifikasi ulang gagal")
 
 
 # ---- event asinkron B -> C ----
@@ -155,7 +230,7 @@ def publish_ticket_resolved(ticket: dict) -> None:
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "ticket-service"}
+    return {"status": "ok", "service": "ticket-service", "facility_circuit_breaker": breaker.state}
 
 
 @app.post("/auth/login")
@@ -170,14 +245,19 @@ def login(body: LoginRequest):
 
 @app.post("/tickets", status_code=201)
 def create_ticket(body: TicketCreate, user: dict = Depends(require_role("user", "admin"))):
-    if fetch_facility(body.facility_id) is None:
+    result = lookup_facility(body.facility_id)
+    if result.status == "missing":
         raise ProblemError(404, "ERR-FAC-001", "Fasilitas tidak ditemukan",
                            f"Fasilitas dengan id {body.facility_id} tidak ada.")
+    # Fallback: bila facility-service tidak tersedia, tiket tetap diterima dan ditandai belum terverifikasi.
+    verified = result.status == "found"
+    if not verified:
+        log.warning("FALLBACK: tiket untuk fasilitas %s dibuat tanpa verifikasi", body.facility_id)
     now = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO tickets (facility_id, description, reporter, created_at) VALUES (?, ?, ?, ?)",
-            (body.facility_id, body.description, user["username"], now),
+            "INSERT INTO tickets (facility_id, description, reporter, facility_verified, created_at) VALUES (?, ?, ?, ?, ?)",
+            (body.facility_id, body.description, user["username"], int(verified), now),
         )
         row = conn.execute("SELECT * FROM tickets WHERE id = ?", (cur.lastrowid,)).fetchone()
     return row_to_ticket(row)

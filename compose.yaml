@@ -42,6 +42,12 @@ services:
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:?isi SEED_USER_PASSWORD di .env}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?isi SEED_ADMIN_PASSWORD di .env}
+      # Ketahanan panggilan ke facility-service (nilai bawaan boleh dipakai)
+      FACILITY_TIMEOUT: ${FACILITY_TIMEOUT:-2}
+      FACILITY_RETRIES: ${FACILITY_RETRIES:-3}
+      BREAKER_FAILURE_THRESHOLD: ${BREAKER_FAILURE_THRESHOLD:-3}
+      BREAKER_RESET_SECONDS: ${BREAKER_RESET_SECONDS:-10}
+      RECHECK_INTERVAL: ${RECHECK_INTERVAL:-15}
     volumes:
       - ticket-data:/data
     ports:

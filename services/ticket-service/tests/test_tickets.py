@@ -8,10 +8,14 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "rahasia-khusus-test")
     monkeypatch.setenv("SEED_USER_PASSWORD", "pw-user-test")
     monkeypatch.setenv("SEED_ADMIN_PASSWORD", "pw-admin-test")
+    monkeypatch.setenv("DISABLE_REVERIFY", "1")
     from app import main
+    from app.resilience import CircuitBreaker
 
     published = []
-    monkeypatch.setattr(main, "fetch_facility", lambda fid: {"id": fid} if fid == 1 else None)
+    monkeypatch.setattr(main, "breaker", CircuitBreaker())
+    monkeypatch.setattr(main, "pause", lambda s: None)
+    monkeypatch.setattr(main, "facility_request", lambda fid: {"id": fid} if fid == 1 else None)
     monkeypatch.setattr(main, "publish_ticket_resolved", lambda t: published.append(t))
     with TestClient(main.app) as c:
         c.published = published

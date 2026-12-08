@@ -35,6 +35,10 @@ paths:
     post:
       tags: [tickets]
       summary: Buat laporan kerusakan (peran user atau admin)
+      description: |
+        ticket-service memeriksa fasilitas ke facility-service (timeout, retry, circuit breaker).
+        Bila facility-service tidak tersedia, tiket tetap dibuat dengan facility_verified=false (fallback)
+        dan diverifikasi ulang otomatis setelah facility-service pulih.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -50,7 +54,6 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '422': { $ref: '#/components/responses/Problem' }
-        '503': { $ref: '#/components/responses/Problem' }
     get:
       tags: [tickets]
       summary: Daftar tiket (admin melihat semua, user hanya miliknya)

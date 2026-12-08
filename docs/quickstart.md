@@ -47,3 +47,23 @@ curl http://localhost:8003/notifications
 ```
 
 Tanpa token, `POST /tickets` dibalas 401 (`ERR-AUTH-001`). Daftar kode error ada di [errors.md](errors.md).
+
+## Demo ketahanan (Service A dimatikan)
+
+```bash
+# 1. Matikan facility-service
+docker compose stop facility-service
+
+# 2. Buat tiket lagi (langkah 3 di atas): tetap berhasil (201), tetapi "facility_verified": false
+#    Permintaan pertama sedikit lebih lambat (retry); berikutnya cepat karena circuit breaker terbuka.
+
+# 3. Lihat status breaker
+curl http://localhost:8001/health      # "facility_circuit_breaker": "open"
+
+# 4. Nyalakan kembali
+docker compose start facility-service
+
+# 5. Tunggu sekitar 15 detik, lalu buat tiket lagi: "facility_verified": true,
+#    breaker kembali "closed", dan tiket lama berubah menjadi terverifikasi.
+curl http://localhost:8001/tickets -H "Authorization: Bearer $ADMIN_TOKEN"
+```
