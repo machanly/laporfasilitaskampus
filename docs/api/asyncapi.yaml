@@ -1,0 +1,42 @@
+asyncapi: 3.0.0
+info:
+  title: LaporFasilitas Events
+  version: 1.0.0
+  description: Event yang diterbitkan ticket-service dan dikonsumsi notification-service lewat RabbitMQ.
+servers:
+  rabbitmq:
+    host: rabbitmq:5672
+    protocol: amqp
+channels:
+  ticketResolved:
+    address: ticket.resolved
+    messages:
+      ticketResolved:
+        $ref: '#/components/messages/TicketResolved'
+operations:
+  publishTicketResolved:
+    action: send
+    channel: { $ref: '#/channels/ticketResolved' }
+    summary: ticket-service menerbitkan event saat status tiket menjadi resolved
+  consumeTicketResolved:
+    action: receive
+    channel: { $ref: '#/channels/ticketResolved' }
+    summary: notification-service mencatat/mengirim notifikasi ke pelapor
+components:
+  messages:
+    TicketResolved:
+      name: ticket.resolved
+      contentType: application/json
+      headers:
+        type: object
+        properties:
+          correlation_id: { type: string }
+      payload:
+        type: object
+        required: [event_id, ticket_id, facility_id, reporter, resolved_at]
+        properties:
+          event_id: { type: string, format: uuid }
+          ticket_id: { type: integer }
+          facility_id: { type: integer }
+          reporter: { type: string }
+          resolved_at: { type: string, format: date-time }
